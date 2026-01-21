@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>LinkedIn Social Orbit Map</title>
+    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js"></script> <style>
+        body { margin: 0; background: #0f0f0f; color: #e0e0e0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; }
+        #mynetwork { width: 100vw; height: 100vh; }
+        
+        /* The CRM Overlay Card */
+        #crm-panel {
+            position: absolute; top: 20px; left: 20px; width: 320px;
+            background: rgba(25, 25, 25, 0.9); padding: 25px;
+            border-left: 4px solid #00d2ff;
+            backdrop-filter: blur(15px); box-shadow: 10px 10px 30px rgba(0,0,0,0.5);
+            display: none; transition: all 0.2s ease;
+        }
+        h2 { margin: 0 0 10px 0; font-size: 22px; color: #fff; letter-spacing: 0.5px; }
+        .meta-row { display: flex; justify-content: space-between; margin-bottom: 15px; font-size: 13px; color: #888; }
+        
+        /* Dynamic Status Badge */
+        #status-badge {
+            padding: 4px 12px; border-radius: 20px; font-weight: bold; font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
+        }
+        
+        /* Action Buttons */
+        .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+        button {
+            background: #333; border: 1px solid #555; color: #fff; padding: 10px; cursor: pointer;
+            border-radius: 4px; font-size: 12px; transition: 0.2s;
+        }
+        button:hover { background: #444; border-color: #777; }
+        button.primary { background: #0066cc; border: none; }
+        button.primary:hover { background: #0052a3; }
+
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+    </style>
+</head>
+<body>
+
+<div id="loading">Loading Mission Data...</div>
+
+<div id="crm-panel">
+    <div class="meta-row">
+        <span id="node-role">ROLE</span>
+        <span id="status-badge">STATUS</span>
+    </div>
+    <h2 id="node-label">Name</h2>
+    <p style="font-size: 14px; margin-bottom: 20px;">
+        <a id="node-link" href="#" target="_blank" style="color:#00d2ff; text-decoration:none">Open LinkedIn Profile ↗</a>
+    </p>
+    
+    <div class="actions">
+        <button onclick="triggerAction('invited')">Mark Invited</button>
+        <button class="primary" onclick="triggerAction('connected')">Mark Connected</button>
+        <button onclick="triggerAction('marinate')">Start Marinating</button>
+        <button onclick="triggerAction('intro_ready')" style="color:#ff4d4d">Request Intro</button>
+    </div>
+</div>
+
+<div id="mynetwork"></div>
+
+<script type="text/javascript">
+    // ==========================================
+    // 1. CONFIGURATION (PASTE YOUR LINKS HERE)
+    // ==========================================
+    const GOOGLE_SHEET_CSV_URL = "PASTE_YOUR_PUBLISHED_CSV_LINK_HERE"; 
+    const N8N_WEBHOOK_URL = "PASTE_YOUR_N8N_WEBHOOK_URL_HERE"; 
+
+    // Visual Settings for Roles
+    const COLOR_MAP = {
+        'Center': '#ffffff', // White
+        'P-0': '#ff4757',    // Red (Target)
+        'P-1': '#ffa502',    // Orange
+        'P-2': '#eccc68',    // Gold
+        'P-3': '#2ed573',    // Green
+        'P-4': '#1e90ff',    // Blue
+        'P-6': '#a4b0be'     // Grey
+    };
+
+    let network = null;
+    let allNodes = [];
+
+    // ==========================================
+    // 2. DATA LOADING & PARSING
+    // ==========================================
+    Papa.parse(GOOGLE_SHEET_CSV_URL, {
+        download: true,
+        header: true,
+        complete: function(results) {
+            document.getElementById('loading').style.display = 'none';
+            buildGraph(results.data);
+        }
+    });
+
+    function buildGraph(rawData) {
+        const nodes = [];
+        const edges = [];
+
+        rawData.forEach(row => {
+            if(!row.ID) return; // Skip empty rows
+
+            // 1. Create Node
+            nodes.push({
+                id: row.ID,
+                label: row.Name,
+                group: row.Role,
+                status: row.Status,
+                url: row.LinkedIn_URL,
+                shape: row.Role === 'Center' ? 'hexagon' : 'dot',
+                size: row.Role === 'Center' ? 40 : 20,
+                borderWidth: row.Status === 'Target' ? 4 : 1, // Thick border for targets
+                color: {
+                    background: COLOR_MAP[row.Role] || '#ccc',
+                    border: row.Status === 'Connected' ? '#2ed573' : '#fff' // Green border if connected
+                }
+            });
+
+            // 2. Create Edges (Relationships)
+            if(row.Connected_To_IDs) {
+                const targetIds = row.Connected_To_IDs.split(',');
+                targetIds.forEach(targetId => {
+                    edges.push({ from: row.ID, to: targetId.trim() });
+                });
+            }
+        });
+
+        drawNetwork(nodes, edges);
+    }
+
+    // ==========================================
+    // 3. VISUALIZATION ENGINE
+    // ==========================================
+    function drawNetwork(nodes, edges) {
+        const container = document.getElementById('mynetwork');
+        const data = { nodes: new vis.DataSet(nodes), edges: new vis.DataSet(edges) };
+        const options = {
+            nodes: { font: { color: '#fff', size: 14, face: 'arial' } },
+            edges: { color: '#333', smooth: { type: 'continuous' } },
+            physics: {
+                stabilization: false,
+                barnesHut: { gravitationalConstant: -4000, springLength: 100 }
+            }
+        };
+
+        network = new vis.Network(container, data, options);
+        allNodes = nodes; // Store for lookup
+
+        // Click Handler
+        network.on("click", function (params) {
+            if (params.nodes.length > 0) {
+                const nodeId = params.nodes[0];
+                const node = allNodes.find(n => n.id === nodeId);
+                showCRM(node);
+            } else {
+                document.getElementById('crm-panel').style.display = 'none';
+            }
+        });
+    }
+
+    // ==========================================
+    // 4. CRM LOGIC
+    // ==========================================
+    let currentUserNode = null;
+
+    function showCRM(node) {
+        currentUserNode = node;
+        const panel = document.getElementById('crm-panel');
+        
+        document.getElementById('node-label').innerText = node.label;
+        document.getElementById('node-role').innerText = node.group;
+        document.getElementById('node-link').href = node.url || "#";
+        
+        const badge = document.getElementById('status-badge');
+        badge.innerText = node.status;
+        badge.style.background = node.status === 'Connected' ? '#2ed573' : '#555';
+
+        panel.style.display = 'block';
+    }
+
+    function triggerAction(actionType) {
+        if(!currentUserNode) return;
+
+        // Visual Feedback
+        const originalText = event.target.innerText;
+        event.target.innerText = "Sending...";
+
+        // Send to n8n
+        fetch(N8N_WEBHOOK_URL, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                id: currentUserNode.id,
+                name: currentUserNode.label,
+                action: actionType,
+                timestamp: new Date().toISOString()
+            })
+        })
+        .then(response => {
+            event.target.innerText = "Done!";
+            setTimeout(() => event.target.innerText = originalText, 2000);
+            alert(`Webhook sent to n8n: Update ${currentUserNode.label} to ${actionType}`);
+        })
+        .catch(error => {
+            console.error('Error:', error);
+            event.target.innerText = "Failed";
+        });
+    }
+</script>
+</body>
+</html>
